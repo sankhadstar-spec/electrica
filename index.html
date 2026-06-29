@@ -1,0 +1,512 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Handy AI - Interactive Hand Tracker</title>
+    
+    <!-- MediaPipe dependencies via CDN -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+        body {
+            background: #050508;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            overflow: hidden;
+            width: 100vw;
+            height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            color: #fff;
+        }
+        
+        /* Video feeds hidden or mirrored appropriately */
+        #webcam {
+            display: none;
+        }
+        #output_canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            transform: scaleX(-1); /* Mirror effect for natural interaction */
+            z-index: 1;
+        }
+
+        /* Glassmorphism HUD Top Bar */
+        .hud-bar {
+            position: absolute;
+            top: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(255, 255, 255, 0.07);
+            backdrop-filter: blur(16px) saturate(120%);
+            -webkit-backdrop-filter: blur(16px) saturate(120%);
+            border: 1px solid rgba(255, 255, 255, 0.15);
+            border-radius: 30px;
+            padding: 10px 24px;
+            display: flex;
+            gap: 20px;
+            align-items: center;
+            z-index: 10;
+            box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.37);
+        }
+        .hud-item {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 14px;
+            font-weight: 500;
+            letter-spacing: 0.5px;
+            opacity: 0.6;
+            transition: opacity 0.3s, color 0.3s;
+        }
+        .hud-item.active {
+            opacity: 1;
+            color: #00e5ff;
+            text-shadow: 0 0 10px rgba(0, 229, 255, 0.5);
+        }
+
+        /* Performance Tracker UI */
+        .perf-tracker {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            background: rgba(0, 0, 0, 0.6);
+            padding: 12px 18px;
+            border-radius: 12px;
+            font-family: monospace;
+            font-size: 12px;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            z-index: 10;
+            pointer-events: none;
+        }
+        .perf-line {
+            margin-bottom: 4px;
+        }
+        .perf-line:last-child {
+            margin-bottom: 0;
+        }
+
+        /* Mode Guide overlay box */
+        .guide-box {
+            position: absolute;
+            bottom: 20px;
+            left: 20px;
+            background: rgba(15, 15, 25, 0.75);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            backdrop-filter: blur(8px);
+            padding: 16px;
+            border-radius: 12px;
+            z-index: 10;
+            max-width: 280px;
+            pointer-events: none;
+        }
+        .guide-box h4 {
+            font-size: 14px;
+            margin-bottom: 8px;
+            color: #00e5ff;
+        }
+        .guide-box ul {
+            list-style: none;
+            font-size: 12px;
+            line-height: 1.6;
+            opacity: 0.8;
+        }
+
+        /* Loading Screen */
+        #loading {
+            position: absolute;
+            inset: 0;
+            background: #050508;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            z-index: 100;
+            gap: 15px;
+        }
+        .spinner {
+            width: 40px;
+            height: 40px;
+            border: 3px solid rgba(0, 229, 255, 0.1);
+            border-top-color: #00e5ff;
+            border-radius: 50%;
+            animation: spin 1s infinite linear;
+        }
+        @keyframes spin { to { transform: rotate(360deg); } }
+    </style>
+</head>
+<body>
+
+    <div id="loading">
+        <div class="spinner"></div>
+        <p>Awakening Handy AI Magic...</p>
+    </div>
+
+    <!-- Top HUD controls showing active gesture modes -->
+    <div class="hud-bar">
+        <div class="hud-item" id="hud-fx">⚡ FX Mode</div>
+        <div class="hud-item" id="hud-shapes">💖 Shapes</div>
+        <div class="hud-item" id="hud-write">✏️ Write</div>
+    </div>
+
+    <!-- Interactive Info Overlays -->
+    <div class="guide-box">
+        <h4>Play Guide</h4>
+        <ul>
+            <li>• <b>Pinch (Thumb + Index):</b> Draw / Create Spark Arcs</li>
+            <li>• <b>Two Hands:</b> Interlocking Lightning Arcs</li>
+            <li>• <b>Sway Fast:</b> Energize the Matrix rain speed</li>
+            <li>• <b>Open Hand + Wave:</b> Wipe/Clear the canvas board</li>
+        </ul>
+    </div>
+
+    <div class="perf-tracker">
+        <div class="perf-line">Hands Detected: <span id="perf-count" style="color:#00e5ff">0</span></div>
+        <div class="perf-line">System FPS: <span id="perf-fps" style="color:#00ff88">0</span></div>
+        <div class="perf-line">Current State: <span id="perf-state" style="color:#ffb700">Idle</span></div>
+    </div>
+
+    <!-- Video capture elements -->
+    <video id="webcam" autoplay playsinline muted></video>
+    <canvas id="output_canvas"></canvas>
+
+    <script>
+        const videoElement = document.getElementById('webcam');
+        const canvasElement = document.getElementById('output_canvas');
+        const canvasCtx = canvasElement.getContext('2d');
+        const loadingScreen = document.getElementById('loading');
+
+        // UI Element References
+        const hudFx = document.getElementById('hud-fx');
+        const hudShapes = document.getElementById('hud-shapes');
+        const hudWrite = document.getElementById('hud-write');
+        const perfCount = document.getElementById('perf-count');
+        const perfFps = document.getElementById('perf-fps');
+        const perfState = document.getElementById('perf-state');
+
+        // Persistent State Fields
+        let drawPoints = [];
+        let particles = [];
+        let matrixRain = [];
+        let matrixSpeedMultiplier = 1.0;
+        let lastFrameTime = performance.now();
+        let frameCount = 0;
+        let fps = 0;
+
+        // Ensure canvas matches viewport window scale smoothly
+        function resizeCanvas() {
+            canvasElement.width = window.innerWidth;
+            canvasElement.height = window.innerHeight;
+            initMatrix();
+        }
+        window.addEventListener('resize', resizeCanvas);
+
+        // Matrix background setup
+        const chars = "01010101ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789$#@&%".split("");
+        function initMatrix() {
+            const columns = Math.floor(canvasElement.width / 18);
+            matrixRain = [];
+            for (let i = 0; i < columns; i++) {
+                matrixRain.push({
+                    x: i * 18,
+                    y: Math.random() * -1000,
+                    speed: 2 + Math.random() * 5,
+                    fontSize: 10 + Math.random() * 12
+                });
+            }
+        }
+
+        // Calculations for distance tracking between coordinate spaces
+        function getDistance(pt1, pt2) {
+            return Math.hypot(pt1.x - pt2.x, pt1.y - pt2.y);
+        }
+
+        function onResults(results) {
+            // Dismiss loader safely upon initial stream reception
+            if (loadingScreen.style.display !== 'none') {
+                loadingScreen.style.display = 'none';
+                resizeCanvas();
+            }
+
+            // Track Framerate
+            const now = performance.now();
+            frameCount++;
+            if (now > lastFrameTime + 1000) {
+                fps = Math.round((frameCount * 1000) / (now - lastFrameTime));
+                perfFps.textContent = fps;
+                frameCount = 0;
+                lastFrameTime = now;
+            }
+
+            // Clear Screen and Render Background Frame
+            canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+            
+            // Draw Mirrored Raw Camera Frame behind visuals
+            canvasCtx.save();
+            canvasCtx.scale(-1, 1);
+            canvasCtx.translate(-canvasElement.width, 0);
+            canvasCtx.globalAlpha = 0.35; // Allows effect glow visibility
+            canvasCtx.drawImage(results.image, 0, 0, canvasElement.width, canvasElement.height);
+            canvasCtx.restore();
+
+            // Render Matrix Digital Rain Layer
+            canvasCtx.fillStyle = "rgba(0, 0, 0, 0.08)";
+            canvasCtx.fillRect(0, 0, canvasElement.width, canvasElement.height);
+            
+            matrixRain.forEach(drop => {
+                canvasCtx.fillStyle = `rgba(0, 255, 136, ${Math.random() * 0.4 + 0.3})`;
+                canvasCtx.font = `${drop.fontSize}px monospace`;
+                const char = chars[Math.floor(Math.random() * chars.length)];
+                
+                // Canvas coordinates match normalized results directly (mirrored coordinate translation handle)
+                // Since MediaPipe tracks relative coordinates (0 to 1), we flip the X coordinates mapping out to match mirrored canvas orientation.
+                canvasCtx.fillText(char, canvasElement.width - drop.x, drop.y);
+                
+                drop.y += drop.speed * matrixSpeedMultiplier;
+                if (drop.y > canvasElement.height) {
+                    drop.y = Math.random() * -100;
+                    drop.speed = 2 + Math.random() * 5;
+                }
+            });
+
+            // Neutralize multiplier gradually back to normalization standard
+            if (matrixSpeedMultiplier > 1.0) matrixSpeedMultiplier -= 0.05;
+
+            // Manage HUD Activity
+            let activeState = "Idle";
+            let handsNum = results.multiHandLandmarks ? results.multiHandLandmarks.length : 0;
+            perfCount.textContent = handsNum;
+
+            hudFx.classList.remove('active');
+            hudShapes.classList.remove('active');
+            hudWrite.classList.remove('active');
+
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                activeState = "Tracking";
+                
+                // Track hand speed for Matrix rain reaction mechanics
+                results.multiHandLandmarks.forEach((landmarks, index) => {
+                    const indexTip = landmarks[8];
+                    // Map normalized landmarks coordinates straight out to active pixels width
+                    const currentX = (1 - indexTip.x) * canvasElement.width;
+                    const currentY = indexTip.y * canvasElement.height;
+
+                    // Detect fast gestures using arbitrary distance thresholds
+                    if(landmarks[0]) {
+                        const wrist = landmarks[0];
+                        if (Math.abs(wrist.x - 0.5) > 0.3) {
+                            matrixSpeedMultiplier = Math.min(matrixSpeedMultiplier + 0.1, 4.0);
+                        }
+                    }
+
+                    // Key Nodes Mapping
+                    const thumbTip = landmarks[4];
+                    const indexFingerTip = landmarks[8];
+                    const middleTip = landmarks[12];
+                    const ringTip = landmarks[16];
+                    const pinkyTip = landmarks[20];
+
+                    // Pinch gesture detection (Thumb + Index closely aligned)
+                    const pinchDist = getDistance(thumbTip, indexFingerTip);
+                    const isPinching = pinchDist < 0.04;
+
+                    // Open hand configuration check (Fingers above base knuckles)
+                    const isOpenHand = (indexFingerTip.y < landmarks[6].y) && 
+                                       (middleTip.y < landmarks[10].y) && 
+                                       (ringTip.y < landmarks[14].y) && 
+                                       (pinkyTip.y < landmarks[18].y);
+
+                    if (isPinching) {
+                        activeState = "Pinch Active";
+                        hudWrite.classList.add('active');
+                        hudFx.classList.add('active');
+
+                        // Save drawing coordinate positions
+                        drawPoints.push({x: currentX, y: currentY, color: '#00e5ff'});
+                        
+                        // Spawn colorful explosive particles
+                        for (let i = 0; i < 3; i++) {
+                            particles.push({
+                                x: currentX,
+                                y: currentY,
+                                vx: (Math.random() - 0.5) * 8,
+                                vy: (Math.random() - 0.5) * 8,
+                                radius: Math.random() * 4 + 2,
+                                color: `hsl(${Math.random() * 60 + 170}, 100%, 60%)`,
+                                alpha: 1
+                            });
+                        }
+                    } else if (isOpenHand) {
+                        activeState = "Wiping Screen";
+                        hudShapes.classList.add('active');
+                        // Fade/Clear custom vectors smoothly
+                        if(drawPoints.length > 0) drawPoints.shift();
+                    }
+
+                    // Draw glowing skeletal layout mapping lines
+                    drawHandSkeleton(landmarks);
+                });
+
+                // Dual Hand Interlocking Lightning Mechanics
+                if (results.multiHandLandmarks.length === 2) {
+                    activeState = "Dual Arc Combo";
+                    const h1 = results.multiHandLandmarks[0][8];
+                    const h2 = results.multiHandLandmarks[1][8];
+                    drawLightning(
+                        (1 - h1.x) * canvasElement.width, h1.y * canvasElement.height,
+                        (1 - h2.x) * canvasElement.width, h2.y * canvasElement.height
+                    );
+                }
+            }
+
+            perfState.textContent = activeState;
+
+            // Render persistent drawing tracks
+            if (drawPoints.length > 1) {
+                canvasCtx.beginPath();
+                canvasCtx.strokeStyle = '#00e5ff';
+                canvasCtx.lineWidth = 5;
+                canvasCtx.lineCap = 'round';
+                canvasCtx.shadowBlur = 15;
+                canvasCtx.shadowColor = '#00e5ff';
+                
+                for(let i=1; i<drawPoints.length; i++) {
+                    // Check if points are from a contiguous sequence
+                    if (getDistance({x: drawPoints[i-1].x/canvasElement.width, y: drawPoints[i-1].y/canvasElement.height}, 
+                                    {x: drawPoints[i].x/canvasElement.width, y: drawPoints[i].y/canvasElement.height}) < 0.1) {
+                        canvasCtx.lineTo(drawPoints[i].x, drawPoints[i].y);
+                    } else {
+                        canvasCtx.moveTo(drawPoints[i].x, drawPoints[i].y);
+                    }
+                }
+                canvasCtx.stroke();
+                canvasCtx.shadowBlur = 0; // reset
+            }
+
+            // Keep array stack length performant
+            if (drawPoints.length > 400) drawPoints.shift();
+
+            // Render Particle Dynamics
+            renderParticles();
+        }
+
+        // Draw structural connecting frames matching source clip
+        function drawHandSkeleton(landmarks) {
+            canvasCtx.strokeStyle = 'rgba(255, 255, 255, 0.4)';
+            canvasCtx.lineWidth = 2;
+            
+            // Connect joints systematically
+            const connections = [
+                [0,1],[1,2],[2,3],[3,4],
+                [0,5],[5,6],[6,7],[7,8],
+                [5,9],[9,10],[10,11],[11,12],
+                [9,13],[13,14],[14,15],[15,16],
+                [13,17],[17,18],[18,19],[19,20],[0,17]
+            ];
+
+            connections.forEach(([p1, p2]) => {
+                const pt1 = landmarks[p1];
+                const pt2 = landmarks[p2];
+                canvasCtx.beginPath();
+                canvasCtx.moveTo((1 - pt1.x) * canvasElement.width, pt1.y * canvasElement.height);
+                canvasCtx.lineTo((1 - pt2.x) * canvasElement.width, pt2.y * canvasElement.height);
+                canvasCtx.stroke();
+            });
+
+            // Place colorful nodes over structural elements
+            landmarks.forEach((lm) => {
+                canvasCtx.beginPath();
+                canvasCtx.arc((1 - lm.x) * canvasElement.width, lm.y * canvasElement.height, 4, 0, 2 * Math.PI);
+                canvasCtx.fillStyle = '#ff00ff';
+                canvasCtx.fill();
+            });
+        }
+
+        // Core Electrical Arc Vector Generator
+        function drawLightning(x1, y1, x2, y2) {
+            canvasCtx.strokeStyle = '#ffffff';
+            canvasCtx.lineWidth = 3;
+            canvasCtx.shadowBlur = 20;
+            canvasCtx.shadowColor = '#00e5ff';
+            
+            canvasCtx.beginPath();
+            canvasCtx.moveTo(x1, y1);
+            
+            let steps = 8;
+            for (let i = 1; i < steps; i++) {
+                let t = i / steps;
+                let cx = x1 + (x2 - x1) * t + (Math.random() - 0.5) * 40;
+                let cy = y1 + (y2 - y1) * t + (Math.random() - 0.5) * 40;
+                canvasCtx.lineTo(cx, cy);
+            }
+            
+            canvasCtx.lineTo(x2, y2);
+            canvasCtx.stroke();
+            canvasCtx.shadowBlur = 0;
+        }
+
+        function renderParticles() {
+            particles.forEach((p, idx) => {
+                p.x += p.vx;
+                p.y += p.vy;
+                p.alpha -= 0.02;
+                if (p.alpha <= 0) {
+                    particles.splice(idx, 1);
+                    return;
+                }
+                canvasCtx.save();
+                canvasCtx.globalAlpha = p.alpha;
+                canvasCtx.shadowBlur = 10;
+                canvasCtx.shadowColor = p.color;
+                canvasCtx.fillStyle = p.color;
+                canvasCtx.beginPath();
+                canvasCtx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+                canvasCtx.fill();
+                canvasCtx.restore();
+            });
+        }
+
+        // Core MediaPipe Hook setups
+        const hands = new Hands({
+            locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+        });
+
+        hands.setOptions({
+            maxNumHands: 2,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.6,
+            minTrackingConfidence: 0.6
+        });
+
+        hands.onResults(onResults);
+
+        // Hardware Camera Initialization
+        const camera = new Camera(videoElement, {
+            onFrame: async () => {
+                await hands.send({ image: videoElement });
+            },
+            width: 1280,
+            height: 720
+        });
+        
+        camera.start().catch(err => {
+            alert("Camera initialization failed. Please allow camera permissions to view the tech magic!");
+            console.error(err);
+        });
+
+        // Initialize display configuration on load
+        resizeCanvas();
+    </script>
+</body>
+</html>
